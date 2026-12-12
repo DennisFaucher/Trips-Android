@@ -302,13 +302,15 @@ fun TripScreen(vm: MainViewModel) {
     if (choosing) TypeChooserDialog(onDismiss = { choosing = false }) { choosing = false; newType = it }
     newType?.let { t ->
         ItemFormDialog(t, null, onDismiss = { newType = null }, onDelete = null,
-            onSave = { vm.addItem(trip.id, t.key, it); newType = null })
+            onSave = { vm.addItem(trip.id, t.key, it); newType = null },
+            search = { vm.searchStations(it) })
     }
     editing?.let { item ->
         val t = itemType(item.type)
         if (t != null) ItemFormDialog(t, item, onDismiss = { editing = null },
             onSave = { vm.updateItem(trip.id, item.id, t.key, it); editing = null },
-            onDelete = { vm.deleteItem(trip.id, item.id); editing = null })
+            onDelete = { vm.deleteItem(trip.id, item.id); editing = null },
+            search = { vm.searchStations(it) })
         else editing = null
     }
     if (editingTrip) EditTripDialog(trip, onDismiss = { editingTrip = false }) { n, d, s, e, notes ->

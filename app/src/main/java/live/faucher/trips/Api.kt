@@ -100,6 +100,15 @@ class Api(private val store: SecureStore) {
         call("PUT", "/api/trips/$tripId/items/$itemId", itemBody(type, fields))
     }
 
+    suspend fun searchStations(query: String): List<Station> {
+        val r = call("GET", "/api/stations/search?q=" + java.net.URLEncoder.encode(query, "UTF-8"))
+        val arr = r.optJSONArray("stations") ?: return emptyList()
+        return (0 until arr.length()).map {
+            val o = arr.getJSONObject(it)
+            Station(o.optString("id"), o.optString("name"), o.optString("region"), o.optString("country"), o.optString("label"))
+        }
+    }
+
     suspend fun deleteItem(tripId: String, itemId: String) {
         call("DELETE", "/api/trips/$tripId/items/$itemId")
     }

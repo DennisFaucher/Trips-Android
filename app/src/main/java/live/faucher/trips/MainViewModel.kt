@@ -77,6 +77,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refreshFlight(id: String) = run { api.refreshFlight(id); snapshot = api.snapshot() }
 
+    /** Station autocomplete for Amtrak items; callers handle failures themselves. */
+    suspend fun searchStations(query: String): List<Station> = api.searchStations(query)
+
     fun clearError() { error = null }
 
     /** Make sure the server has this phone's current FCM token. */

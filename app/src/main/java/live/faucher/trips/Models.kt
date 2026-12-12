@@ -153,3 +153,5 @@ data class Snapshot(
     val archived: List<Trip>,
     val flights: List<Flight>,
 )
+
+data class Station(val id: String, val name: String, val region: String, val country: String, val label: String)

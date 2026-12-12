@@ -1,5 +1,6 @@
 package live.faucher.trips
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -9,14 +10,16 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneOffset
 
-enum class Kind { TEXT, DATE, DATETIME, NOTES }
-data class Field(val key: String, val label: String, val kind: Kind = Kind.TEXT)
+enum class Kind { TEXT, DATE, DATETIME, NOTES, STATION }
+/** idKey: for STATION fields, the key that stores the picked station's ID. */
+data class Field(val key: String, val label: String, val kind: Kind = Kind.TEXT, val idKey: String? = null)
 data class ItemType(val key: String, val label: String, val fields: List<Field>)
 
 val ITEM_TYPES = listOf(
@@ -25,8 +28,8 @@ val ITEM_TYPES = listOf(
     )),
     ItemType("amtrak", "Train (Amtrak)", listOf(
         Field("name", "Name (e.g. Acela 2152)"), Field("train_number", "Train number"),
-        Field("depart_from", "From"), Field("departure_at", "Departs", Kind.DATETIME),
-        Field("arrive_at", "To"), Field("arrival_at", "Arrives", Kind.DATETIME),
+        Field("depart_from", "From", Kind.STATION, "depart_from_id"), Field("departure_at", "Departs", Kind.DATETIME),
+        Field("arrive_at", "To", Kind.STATION, "arrive_at_id"), Field("arrival_at", "Arrives", Kind.DATETIME),
         Field("confirmation", "Confirmation"), Field("url", "Link"), Field("notes", "Notes", Kind.NOTES),
     )),
     ItemType("hotel", "Hotel", listOf(
@@ -82,10 +85,14 @@ fun ItemFormDialog(
     onDismiss: () -> Unit,
     onSave: (Map<String, String>) -> Unit,
     onDelete: (() -> Unit)?,
+    search: suspend (String) -> List<Station> = { emptyList() },
 ) {
     val values = remember {
         mutableStateMapOf<String, String>().apply {
-            type.fields.forEach { put(it.key, existing?.fields?.get(it.key).orEmpty()) }
+            type.fields.forEach { fld ->
+                put(fld.key, existing?.fields?.get(fld.key).orEmpty())
+                fld.idKey?.let { put(it, existing?.fields?.get(it).orEmpty()) }
+            }
         }
     }
     val required = if (type.key == "flight") "flight_number" else "name"
@@ -99,6 +106,12 @@ fun ItemFormDialog(
                     val v = values[f.key].orEmpty()
                     when (f.kind) {
                         Kind.DATE, Kind.DATETIME -> PickerField(f.label, v, f.kind == Kind.DATETIME) { values[f.key] = it }
+                        Kind.STATION -> StationField(
+                            f.label, v,
+                            onText = { values[f.key] = it; f.idKey?.let { k -> values[k] = "" } },
+                            onPick = { s -> values[f.key] = s.label; f.idKey?.let { k -> values[k] = s.id } },
+                            search = search,
+                        )
                         Kind.NOTES -> OutlinedTextField(v, { values[f.key] = it }, label = { Text(f.label) }, minLines = 2, modifier = Modifier.fillMaxWidth())
                         Kind.TEXT -> OutlinedTextField(
                             if (f.key == "flight_number") v.uppercase() else v,
@@ -200,4 +213,57 @@ fun EditTripDialog(trip: Trip, onDismiss: () -> Unit, onSave: (String, String, S
         confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = { onSave(name, dest, start, end, notes) }) { Text("Save") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+}
+
+/** Text field with server-backed station suggestions. Typing clears the stored station ID. */
+@Composable
+fun StationField(
+    label: String,
+    text: String,
+    onText: (String) -> Unit,
+    onPick: (Station) -> Unit,
+    search: suspend (String) -> List<Station>,
+) {
+    var touched by remember { mutableStateOf(false) }
+    var results by remember { mutableStateOf<List<Station>>(emptyList()) }
+    var note by remember { mutableStateOf<String?>(null) }
+    var searching by remember { mutableStateOf(false) }
+    LaunchedEffect(text) {
+        if (!touched) return@LaunchedEffect
+        val q = text.trim()
+        if (q.length < 2) { results = emptyList(); note = null; return@LaunchedEffect }
+        delay(300)
+        searching = true
+        try {
+            results = search(q)
+            note = if (results.isEmpty()) "No matches. You can keep this as a manual entry." else null
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            results = emptyList()
+            note = "Station search is unavailable. You can enter the station manually."
+        } finally {
+            searching = false
+        }
+    }
+    Column {
+        OutlinedTextField(
+            text, { touched = true; onText(it) }, label = { Text(label) }, singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (searching) Text("Searching stations…", style = MaterialTheme.typography.bodySmall, color = Pwa.muted, modifier = Modifier.padding(top = 4.dp))
+        results.forEach { s ->
+            Column(
+                Modifier.fillMaxWidth().background(Pwa.panel2).clickable {
+                    touched = false; results = emptyList(); note = null; onPick(s)
+                }.padding(horizontal = 10.dp, vertical = 8.dp),
+            ) {
+                Text(s.name, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+                val where = listOf(s.region, s.country).filter { it.isNotBlank() }.joinToString(", ")
+                if (where.isNotEmpty()) Text(where, style = MaterialTheme.typography.bodySmall, color = Pwa.muted)
+            }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Pwa.border.copy(alpha = 0.3f)))
+        }
+        note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Pwa.muted, modifier = Modifier.padding(top = 4.dp)) }
+    }
 }
