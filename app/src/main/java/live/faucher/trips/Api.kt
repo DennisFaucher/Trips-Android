@@ -27,7 +27,7 @@ class Api(private val store: SecureStore) {
         path: String,
         body: JSONObject? = null,
         authed: Boolean = true,
-        base: String? = store.serverUrl,
+        base: String? = store.serverUrl ?: BuildConfig.DEFAULT_SERVER.ifBlank { null },
     ): JSONObject = withContext(Dispatchers.IO) {
         if (base.isNullOrBlank()) throw ApiException(0, "Set the server address first")
         val builder = Request.Builder().url(base + path)

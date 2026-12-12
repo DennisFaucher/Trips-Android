@@ -6,6 +6,9 @@ plugins {
     id("com.google.gms.google-services")
 }
 
+val localProps = Properties().apply {
+    rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
+}
 val signingProps = Properties().apply {
     rootProject.file("keystore.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
 }
@@ -20,6 +23,8 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
+        // Optional: pre-fill the server address for your own builds via tripsBaseUrl in local.properties.
+        buildConfigField("String", "DEFAULT_SERVER", "\"${localProps.getProperty("tripsBaseUrl") ?: ""}\"")
     }
 
     signingConfigs {

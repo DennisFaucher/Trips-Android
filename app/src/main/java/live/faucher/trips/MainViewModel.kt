@@ -37,7 +37,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refresh() = run { snapshot = api.snapshot(); syncPush() }
 
-    val savedServer: String get() = store.serverUrl.orEmpty()
+    val savedServer: String get() = store.serverUrl ?: BuildConfig.DEFAULT_SERVER
 
     fun login(server: String, user: String, pass: String) = run {
         api.login(server, user.trim(), pass)
