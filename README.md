@@ -16,7 +16,7 @@ Kotlin, Jetpack Compose, OkHttp. Min SDK 26.
 
 ## Install
 
-Download `app-release.apk` from the [latest release](../../releases/latest) and open it on your phone
+Download the APK from the [latest release](../../releases/latest) and open it on your phone
 (allow "install unknown apps" for your browser or file manager). The release is signed with the
 project's release key. On first launch enter your server address, username and password.
 
