@@ -1,0 +1,15 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+*.jks
+*.keystore
+keystore.properties
+app/google-services.json
+faucher-trips-google-services.json
+google-services.json
+__pycache__/
+# Local working copies of the server project, not part of this repo
+server/orig/
+server/new/

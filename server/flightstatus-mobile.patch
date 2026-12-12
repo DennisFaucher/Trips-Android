@@ -1,0 +1,483 @@
+diff -ruN a/Dockerfile b/Dockerfile
+--- a/Dockerfile	2026-12-11 20:13:27
++++ b/Dockerfile	2026-12-11 20:13:27
+@@ -5,7 +5,7 @@
+ COPY requirements.txt .
+ RUN pip install --no-cache-dir -r requirements.txt
+ 
+-COPY app.py providers.py alerts.py mailer.py ./
++COPY app.py providers.py alerts.py mailer.py mobile.py ./
+ COPY templates ./templates
+ COPY static ./static
+ 
+diff -ruN a/app.py b/app.py
+--- a/app.py	2026-12-11 20:13:27
++++ b/app.py	2026-12-11 20:13:27
+@@ -38,6 +38,7 @@
+ 
+ import alerts
+ import mailer
++import mobile
+ import providers
+ 
+ logging.basicConfig(
+@@ -906,14 +907,6 @@
+     if not message or now_ts < _alert_backoff(state, now_ts):
+         return False
+ 
+-    owner_flight = {"owner": trip.get("owner")}
+-    recipient = _mail_ready(owner_flight)
+-    if not recipient:
+-        state["snapshot"] = snapshot
+-        state["fail_count"] = 0
+-        state.pop("retry_at", None)
+-        return True
+-
+     train_number = item.get("train_number") or ""
+     route = status.get("route") or ""
+     subject = f"[Travel Planner] Amtrak {train_number}: {status.get('status') or 'Status update'}"
+@@ -924,6 +917,26 @@
+         bullets.append(f"Last reported at: {status['current_location']}")
+     if status.get("delay_minutes") is not None:
+         bullets.append(f"Estimated arrival delay: {status['delay_minutes']} minutes")
++
++    def _push():
++        if trip.get("owner"):
++            mobile.send_push(
++                trip["owner"],
++                subject.replace("[Travel Planner] ", ""),
++                "\n".join(bullets),
++                {"trip_id": trip.get("id"), "item_id": item.get("id")},
++            )
++
++    owner_flight = {"owner": trip.get("owner")}
++    recipient = _mail_ready(owner_flight)
++    if not recipient:
++        # Email isn't set up for this user; push still goes out.
++        _push()
++        state["snapshot"] = snapshot
++        state["fail_count"] = 0
++        state.pop("retry_at", None)
++        return True
++
+     footer = (
+         f"Service date: {_amtrak_item_service_date(item)}. "
+         "Live status supplied by API.SH."
+@@ -941,6 +954,7 @@
+         _record_failure(state, now_ts)
+         return True
+ 
++    _push()
+     state["snapshot"] = snapshot
+     state["fail_count"] = 0
+     state.pop("retry_at", None)
+@@ -1071,6 +1085,21 @@
+ 
+ 
+ def _send_alert(flight, rendered):
++    result = _send_email_alert(flight, rendered)
++    # Push once per alert: on "retry" the email will be re-attempted and we would
++    # otherwise push a duplicate each time. Push is best-effort and never raises.
++    if result != "retry" and not flight.get("alerts_disabled") and flight.get("owner"):
++        subject, text, _html = rendered
++        mobile.send_push(
++            flight["owner"],
++            subject,
++            text,
++            {"flight_id": flight.get("id"), "trip_id": flight.get("trip_id")},
++        )
++    return result
++
++
++def _send_email_alert(flight, rendered):
+     subject, text, html_body = rendered
+     recipient = _mail_ready(flight)
+     if not recipient:
+@@ -1190,8 +1219,24 @@
+     return users
+ 
+ 
++def _bearer_token():
++    header = request.headers.get("Authorization", "")
++    if header[:7].lower() == "bearer ":
++        return header[7:].strip()
++    return None
++
++
+ def current_user():
+-    return session.get("user")
++    user = session.get("user")
++    if user:
++        return user
++    token = _bearer_token()
++    if token:
++        user = mobile.verify_token(token)
++        # A token must stop working once its account is removed from .users.
++        if user and user in load_users():
++            return user
++    return None
+ 
+ 
+ def login_required(view):
+@@ -1225,6 +1270,94 @@
+ def logout():
+     session.clear()
+     return redirect(url_for("login"))
++
++
++# --------------------------------------------------------------------------- #
++# Mobile API: bearer tokens and FCM device registration
++# --------------------------------------------------------------------------- #
++_LOGIN_WINDOW = 900
++_LOGIN_MAX_FAILURES = 8
++_login_failures = {}
++_login_lock = threading.Lock()
++
++
++def _client_ip():
++    # Behind Cloudflare the real client is in CF-Connecting-IP.
++    return (
++        request.headers.get("CF-Connecting-IP")
++        or (request.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
++        or request.remote_addr
++        or "?"
++    )
++
++
++def _login_blocked(keys, now):
++    with _login_lock:
++        for key in keys:
++            hits = [t for t in _login_failures.get(key, []) if now - t < _LOGIN_WINDOW]
++            _login_failures[key] = hits
++            if len(hits) >= _LOGIN_MAX_FAILURES:
++                return True
++    return False
++
++
++def _login_failed(keys, now):
++    with _login_lock:
++        for key in keys:
++            _login_failures.setdefault(key, []).append(now)
++        if len(_login_failures) > 5000:  # keep memory bounded
++            for key in [k for k, v in _login_failures.items() if not v or now - v[-1] > _LOGIN_WINDOW]:
++                _login_failures.pop(key, None)
++
++
++@app.route("/api/token", methods=["POST"])
++def api_token_issue():
++    body = request.get_json(silent=True) or {}
++    username = str(body.get("username") or "").strip()
++    password = str(body.get("password") or "")
++    device = str(body.get("device") or "")
++    now = time.time()
++    keys = (f"ip:{_client_ip()}", f"user:{username.lower()}")
++    if _login_blocked(keys, now):
++        return jsonify({"error": "too many attempts, try again later"}), 429
++    account = load_users().get(username)
++    if account and secrets.compare_digest(
++        account["password"].encode("utf-8"), password.encode("utf-8")
++    ):
++        token = mobile.issue_token(username, device)
++        return jsonify({"token": token, "user": username})
++    _login_failed(keys, now)
++    return jsonify({"error": "invalid username or password"}), 401
++
++
++@app.route("/api/token", methods=["DELETE"])
++@login_required
++def api_token_revoke():
++    token = _bearer_token()
++    if token:
++        mobile.revoke_token(token)
++    return jsonify({"ok": True})
++
++
++@app.route("/api/devices", methods=["POST"])
++@login_required
++def api_device_register():
++    body = request.get_json(silent=True) or {}
++    fcm_token = str(body.get("fcm_token") or "").strip()
++    if not fcm_token or len(fcm_token) > 4096:
++        return jsonify({"error": "fcm_token required"}), 400
++    mobile.register_device(current_user(), fcm_token, str(body.get("name") or ""))
++    return jsonify({"ok": True, "push_configured": mobile.configured()})
++
++
++@app.route("/api/devices", methods=["DELETE"])
++@login_required
++def api_device_unregister():
++    body = request.get_json(silent=True) or {}
++    fcm_token = str(body.get("fcm_token") or "").strip()
++    if fcm_token:
++        mobile.unregister_device(current_user(), fcm_token)
++    return jsonify({"ok": True})
+ 
+ 
+ # --------------------------------------------------------------------------- #
+diff -ruN a/docker-compose.yml b/docker-compose.yml
+--- a/docker-compose.yml	2026-12-11 20:13:27
++++ b/docker-compose.yml	2026-12-11 20:13:27
+@@ -9,6 +9,7 @@
+       - ./data:/data
+       - ./.users:/app/.users:ro
+       - ./.env:/app/.env:ro
++      - ./.fcm-service-account.json:/app/.fcm-service-account.json:ro
+     environment:
+       - TZ=America/New_York
+       - DATA_DIR=/data
+diff -ruN a/mobile.py b/mobile.py
+--- a/mobile.py	1969-12-31 19:00:00
++++ b/mobile.py	2026-12-11 20:13:27
+@@ -0,0 +1,244 @@
++"""Mobile-client support: bearer API tokens, FCM device registry, push sending.
++
++State lives in its own file (DATA_DIR/mobile.json), guarded by an fcntl lock, so
++it never races with the main flights.json store or the refresh worker.
++"""
++
++import fcntl
++import hashlib
++import json
++import logging
++import os
++import secrets
++import threading
++import time
++
++import requests
++
++log = logging.getLogger("flightstatus.mobile")
++
++DATA_DIR = os.environ.get("DATA_DIR", "/data")
++STATE_PATH = os.path.join(DATA_DIR, "mobile.json")
++LOCK_PATH = os.path.join(DATA_DIR, ".mobile.lock")
++FCM_KEY_FILE = os.environ.get("FCM_SERVICE_ACCOUNT", "/app/.fcm-service-account.json")
++FCM_SCOPE = "https://www.googleapis.com/auth/firebase.messaging"
++MAX_TOKENS_PER_USER = 10
++MAX_DEVICES_PER_USER = 10
++LAST_USED_WRITE_INTERVAL = 3600
++
++# --------------------------------------------------------------------------- #
++# State file (separate from flights.json)
++# --------------------------------------------------------------------------- #
++_proc_lock = threading.Lock()
++
++
++class _Locked:
++    """Process- and thread-safe read-modify-write of mobile.json."""
++
++    def __enter__(self):
++        os.makedirs(DATA_DIR, exist_ok=True)
++        _proc_lock.acquire()
++        self._fh = open(LOCK_PATH, "a+")
++        fcntl.flock(self._fh, fcntl.LOCK_EX)
++        try:
++            with open(STATE_PATH, "r", encoding="utf-8") as fh:
++                self.state = json.load(fh)
++        except (FileNotFoundError, json.JSONDecodeError):
++            self.state = {}
++        self.state.setdefault("tokens", [])
++        self.state.setdefault("devices", [])
++        self.dirty = False
++        return self
++
++    def save(self):
++        self.dirty = True
++
++    def __exit__(self, *exc):
++        try:
++            if self.dirty and exc[0] is None:
++                tmp = STATE_PATH + ".tmp"
++                with open(tmp, "w", encoding="utf-8") as fh:
++                    json.dump(self.state, fh, indent=2, sort_keys=True)
++                os.chmod(tmp, 0o600)
++                os.replace(tmp, STATE_PATH)
++        finally:
++            fcntl.flock(self._fh, fcntl.LOCK_UN)
++            self._fh.close()
++            _proc_lock.release()
++        return False
++
++
++def _hash(token):
++    return hashlib.sha256(token.encode("utf-8")).hexdigest()
++
++
++# --------------------------------------------------------------------------- #
++# Bearer tokens
++# --------------------------------------------------------------------------- #
++def issue_token(username, device_name=""):
++    """Create a token for `username`. The plaintext is returned once, never stored."""
++    token = secrets.token_urlsafe(32)
++    now = int(time.time())
++    with _Locked() as s:
++        mine = [t for t in s.state["tokens"] if t["user"] == username]
++        if len(mine) >= MAX_TOKENS_PER_USER:
++            oldest = min(mine, key=lambda t: t.get("last_used", t["created"]))
++            s.state["tokens"].remove(oldest)
++        s.state["tokens"].append(
++            {
++                "hash": _hash(token),
++                "user": username,
++                "device": (device_name or "")[:80],
++                "created": now,
++                "last_used": now,
++            }
++        )
++        s.save()
++    return token
++
++
++def verify_token(token):
++    """Return the username for a valid token, else None."""
++    if not token:
++        return None
++    digest = _hash(token)
++    now = int(time.time())
++    # Read without the write path first; only take a write when last_used is stale.
++    with _Locked() as s:
++        for rec in s.state["tokens"]:
++            if secrets.compare_digest(rec["hash"], digest):
++                if now - rec.get("last_used", 0) > LAST_USED_WRITE_INTERVAL:
++                    rec["last_used"] = now
++                    s.save()
++                return rec["user"]
++    return None
++
++
++def revoke_token(token):
++    digest = _hash(token)
++    with _Locked() as s:
++        before = len(s.state["tokens"])
++        s.state["tokens"] = [
++            t for t in s.state["tokens"] if not secrets.compare_digest(t["hash"], digest)
++        ]
++        if len(s.state["tokens"]) != before:
++            s.save()
++            return True
++    return False
++
++
++# --------------------------------------------------------------------------- #
++# FCM device registry
++# --------------------------------------------------------------------------- #
++def register_device(username, fcm_token, name=""):
++    now = int(time.time())
++    with _Locked() as s:
++        # A token belongs to one user at a time (phone handed over / re-login).
++        s.state["devices"] = [d for d in s.state["devices"] if d["token"] != fcm_token]
++        mine = [d for d in s.state["devices"] if d["user"] == username]
++        if len(mine) >= MAX_DEVICES_PER_USER:
++            s.state["devices"].remove(min(mine, key=lambda d: d["added"]))
++        s.state["devices"].append(
++            {"token": fcm_token, "user": username, "name": (name or "")[:80], "added": now}
++        )
++        s.save()
++
++
++def unregister_device(username, fcm_token):
++    with _Locked() as s:
++        before = len(s.state["devices"])
++        s.state["devices"] = [
++            d
++            for d in s.state["devices"]
++            if not (d["token"] == fcm_token and d["user"] == username)
++        ]
++        if len(s.state["devices"]) != before:
++            s.save()
++
++
++def _devices_for(username):
++    with _Locked() as s:
++        return [d["token"] for d in s.state["devices"] if d["user"] == username]
++
++
++def _drop_devices(tokens):
++    if not tokens:
++        return
++    dead = set(tokens)
++    with _Locked() as s:
++        s.state["devices"] = [d for d in s.state["devices"] if d["token"] not in dead]
++        s.save()
++
++
++# --------------------------------------------------------------------------- #
++# FCM HTTP v1
++# --------------------------------------------------------------------------- #
++_creds_lock = threading.Lock()
++_creds = None
++_project_id = None
++
++
++def configured():
++    return os.path.isfile(FCM_KEY_FILE)
++
++
++def _access_token():
++    global _creds, _project_id
++    from google.auth.transport.requests import Request
++    from google.oauth2 import service_account
++
++    with _creds_lock:
++        if _creds is None:
++            _creds = service_account.Credentials.from_service_account_file(
++                FCM_KEY_FILE, scopes=[FCM_SCOPE]
++            )
++            _project_id = _creds.project_id
++        if not _creds.valid:
++            _creds.refresh(Request())
++        return _creds.token, _project_id
++
++
++def send_push(username, title, body, data=None):
++    """Best-effort push to every device of `username`. Never raises.
++
++    Returns the number of devices the message was accepted for.
++    """
++    if not configured():
++        return 0
++    tokens = _devices_for(username)
++    if not tokens:
++        return 0
++    try:
++        access, project = _access_token()
++    except Exception as exc:  # noqa: BLE001 - never let push break alerting
++        log.warning("FCM auth failed: %s", exc)
++        return 0
++
++    url = f"https://fcm.googleapis.com/v1/projects/{project}/messages:send"
++    headers = {"Authorization": f"Bearer {access}"}
++    payload_data = {k: str(v) for k, v in (data or {}).items() if v is not None}
++    # Data-only: the app builds the notification itself (icon, tap-to-open-trip).
++    payload_data["title"] = title[:200]
++    payload_data["body"] = body[:1000]
++    sent, dead = 0, []
++    for token in tokens:
++        message = {
++            "message": {
++                "token": token,
++                "data": payload_data,
++                "android": {"priority": "HIGH"},
++            }
++        }
++        try:
++            resp = requests.post(url, headers=headers, json=message, timeout=10)
++        except requests.RequestException as exc:
++            log.warning("FCM request failed: %s", exc)
++            continue
++        if resp.status_code == 200:
++            sent += 1
++        elif resp.status_code == 404 and "UNREGISTERED" in resp.text:
++            dead.append(token)
++        else:
++            log.warning("FCM send failed (%s): %s", resp.status_code, resp.text[:200])
++    _drop_devices(dead)
++    return sent
+diff -ruN a/requirements.txt b/requirements.txt
+--- a/requirements.txt	2026-12-11 20:13:27
++++ b/requirements.txt	2026-12-11 20:13:27
+@@ -4,3 +4,4 @@
+ tzdata==2024.1
+ gunicorn==22.0.0
+ python-dotenv==1.0.1
++google-auth==2.35.0
