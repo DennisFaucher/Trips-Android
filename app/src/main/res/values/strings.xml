@@ -1,4 +1,5 @@
 <resources>
     <string name="app_name">Trips</string>
     <string name="channel_flight_alerts">Flight alerts</string>
+    <string name="channel_checkin_reminders">Check-in reminders</string>
 </resources>

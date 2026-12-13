@@ -13,6 +13,13 @@ class TripsApp : Application() {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(
+                "checkin_reminders",
+                getString(R.string.channel_checkin_reminders),
+                NotificationManager.IMPORTANCE_HIGH,
+            )
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(
                 "flight_alerts",
                 getString(R.string.channel_flight_alerts),
                 NotificationManager.IMPORTANCE_HIGH,

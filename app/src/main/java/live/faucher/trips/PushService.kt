@@ -41,7 +41,9 @@ class PushService : FirebaseMessagingService() {
             this, (tripId ?: "").hashCode(), intent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val notification = NotificationCompat.Builder(this, "flight_alerts")
+        val isCheckin = d["kind"] == "checkin"
+        val checkinUrl = d["url"]?.takeIf { isCheckin && it.startsWith("https://") }
+        val builder = NotificationCompat.Builder(this, if (isCheckin) "checkin_reminders" else "flight_alerts")
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(getColor(R.color.icon_bg))
             .setLargeIcon(appIconBitmap())
@@ -51,7 +53,14 @@ class PushService : FirebaseMessagingService() {
             .setContentIntent(pi)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .build()
+        checkinUrl?.let { url ->
+            val open = PendingIntent.getActivity(
+                this, url.hashCode(), Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            builder.addAction(0, "Check in", open)
+        }
+        val notification = builder.build()
         try {
             NotificationManagerCompat.from(this).notify(System.currentTimeMillis().toInt(), notification)
         } catch (_: SecurityException) { /* notification permission not granted */ }

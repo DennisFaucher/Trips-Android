@@ -9,6 +9,7 @@ push notifications for flight and train changes.
 - Live flight status: departure and arrival boards in airport-local time, delays, terminal and gate
 - Amtrak live status
 - Push alerts through Firebase Cloud Messaging; tapping one opens the trip
+- Check-in reminders on their own notification channel, with a button that opens the airline's check-in page
 - Token-based sign-in; the token is stored encrypted with the Android Keystore
 - You enter your own server address on the sign-in screen (HTTPS only)
 
