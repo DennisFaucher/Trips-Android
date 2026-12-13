@@ -35,6 +35,7 @@ data class Flight(
     val cancelled: Boolean,
     val progress: Int?,
     val lastFetched: String?,
+    val cc: String? = null,
 ) {
     val departure get() = actualOut ?: estimatedOut ?: scheduledOut
     val arrival get() = actualIn ?: estimatedIn ?: scheduledIn
@@ -70,6 +71,7 @@ data class Flight(
                 cancelled = d?.optBoolean("cancelled") ?: false,
                 progress = d?.takeIf { !it.isNull("progress_percent") }?.optInt("progress_percent"),
                 lastFetched = o.str("last_fetched"),
+                cc = o.str("cc"),
             )
         }
     }

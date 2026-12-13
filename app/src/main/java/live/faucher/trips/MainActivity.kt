@@ -307,7 +307,12 @@ fun TripScreen(vm: MainViewModel) {
     }
     editing?.let { item ->
         val t = itemType(item.type)
-        if (t != null) ItemFormDialog(t, item, onDismiss = { editing = null },
+        // The linked flight's CC is authoritative (it may have been changed from the web app).
+        val shown = if (item.type == "flight") {
+            val cc = item.linkedFlightId?.let { flights[it]?.cc } ?: item.fields["cc"].orEmpty()
+            item.copy(fields = item.fields + ("cc" to cc))
+        } else item
+        if (t != null) ItemFormDialog(t, shown, onDismiss = { editing = null },
             onSave = { vm.updateItem(trip.id, item.id, t.key, it); editing = null },
             onDelete = { vm.deleteItem(trip.id, item.id); editing = null },
             search = { vm.searchStations(it) })
@@ -364,6 +369,7 @@ fun FlightBody(f: Flight, onRefresh: () -> Unit, onEdit: (() -> Unit)?) {
             Endpoint("Arrives", f.destination, f.arrival, f.scheduledIn, f.estimatedIn ?: f.actualIn, f.terminalDest, f.gateDest, Modifier.weight(1f))
         }
         f.error?.let { Text(it, color = Color(0xFF8B2018), style = MaterialTheme.typography.bodySmall) }
+        f.cc?.let { Text("CC: $it", style = MaterialTheme.typography.bodySmall, color = Pwa.muted) }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 f.lastFetched?.let { "Updated ${fmtIn(it, null, "h:mm a")}" } ?: "Not yet updated",

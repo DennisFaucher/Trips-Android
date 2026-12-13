@@ -25,6 +25,7 @@ data class ItemType(val key: String, val label: String, val fields: List<Field>)
 val ITEM_TYPES = listOf(
     ItemType("flight", "Flight", listOf(
         Field("flight_number", "Flight number (e.g. DL123)"), Field("flight_date", "Date", Kind.DATE),
+        Field("cc", "CC (comma separated emails)"),
     )),
     ItemType("amtrak", "Train (Amtrak)", listOf(
         Field("name", "Name (e.g. Acela 2152)"), Field("train_number", "Train number"),
@@ -126,7 +127,8 @@ fun ItemFormDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = values[required].orEmpty().isNotBlank() && (type.key != "flight" || values["flight_date"].orEmpty().length == 10),
+                enabled = values[required].orEmpty().isNotBlank() &&
+                    (type.key != "flight" || (values["flight_date"].orEmpty().length == 10 && validCc(values["cc"].orEmpty()))),
                 onClick = { onSave(values.toMap()) },
             ) { Text("Save") }
         },
@@ -266,4 +268,13 @@ fun StationField(
         }
         note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Pwa.muted, modifier = Modifier.padding(top = 4.dp)) }
     }
+}
+
+private val EMAIL_RE = Regex("[^\\s@,]+@[^\\s@,]+\\.[^\\s@,]+")
+
+/** Mirrors the server: blank, or up to 20 comma-separated email addresses. */
+fun validCc(cc: String): Boolean {
+    if (cc.isBlank()) return true
+    val parts = cc.split(",").map { it.trim() }
+    return parts.size <= 20 && parts.all { EMAIL_RE.matches(it) }
 }
