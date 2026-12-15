@@ -335,13 +335,15 @@ private fun typeLabel(t: String) = when (t) {
 }
 
 // ---- flights --------------------------------------------------------------
+private fun hhmm(mins: Long) = "%d:%02d".format(mins / 60, mins % 60)
+
 private fun delta(sched: String?, est: String?): Pair<String, Color>? {
     val s = parseInstant(sched) ?: return null
     val e = parseInstant(est) ?: return null
     val mins = Duration.between(s, e).toMinutes()
     return when {
-        mins >= 5 -> "+${mins}m late" to Color(0xFF80520D)
-        mins <= -5 -> "${-mins}m early" to Color(0xFF3C5C35)
+        mins >= 5 -> "+${hhmm(mins)}" to Color(0xFF80520D)
+        mins <= -5 -> "-${hhmm(-mins)}" to Color(0xFF3C5C35)
         else -> null
     }
 }
@@ -361,7 +363,7 @@ fun FlightBody(f: Flight, onRefresh: () -> Unit, onEdit: (() -> Unit)?) {
             f.diverted -> Badge("Diverted", BadgeKind.BAD)
             f.actualIn != null || "arriv" in status || "landed" in status -> Badge(f.status ?: "Arrived", BadgeKind.DONE)
             f.actualOut != null || "en route" in status || "airborne" in status -> Badge(f.status ?: "En route", BadgeKind.ACTIVE)
-            delta(f.scheduledOut, f.estimatedOut)?.first?.contains("late") == true -> Badge("Delayed", BadgeKind.WARN)
+            delta(f.scheduledOut, f.estimatedOut)?.first?.startsWith("+") == true -> Badge("Delayed", BadgeKind.WARN)
             else -> Badge(f.status ?: "Pending", BadgeKind.SCHEDULED)
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
